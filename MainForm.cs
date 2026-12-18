@@ -726,7 +726,7 @@ public class MainForm : AppForm
     bool WriteEncryptedNote(string path, string text)
     {
         if (!sessionKeys.TryGetValue(path, out var key)) return false;
-        try { File.WriteAllBytes(path, NoteCrypto.Encrypt(text, key)); return true; }
+        try { Vault.WriteNoteAtomically(path, NoteCrypto.Encrypt(text, key)); return true; }
         catch { return false; }
     }
 
@@ -853,11 +853,11 @@ public class MainForm : AppForm
                                  "The note is locked and cannot be saved before unlocking it"));
                     return;
                 }
-                File.WriteAllBytes(currentNote, NoteCrypto.Encrypt(editor.Text, key));
+                Vault.WriteNoteAtomically(currentNote, NoteCrypto.Encrypt(editor.Text, key));
                 // نسخة الجلسة هي مصدر البحث والمهام لهذه الملاحظة، فتُحدَّث مع كل حفظ
                 vault.SetUnlockedContent(currentNote, editor.Text);
             }
-            else File.WriteAllText(currentNote, editor.Text, new UTF8Encoding(false));
+            else Vault.WriteNoteAtomically(currentNote, new UTF8Encoding(false).GetBytes(editor.Text));
 
             dirty = false;
             currentNoteStamp = StampOf(currentNote);
@@ -2800,7 +2800,7 @@ public class MainForm : AppForm
             if (NoteCrypto.Decrypt(blob, NoteCrypto.DeriveKeyFor(blob, dlg.Password)) != text)
                 throw new CryptographicException("فشل التحقق");
 
-            File.WriteAllBytes(path, blob);
+            Vault.WriteNoteAtomically(path, blob);
             if (sessionKeys.Remove(path, out var old)) old.Wipe();
             sessionKeys[path] = key;
             if (string.Equals(path, currentNote, StringComparison.OrdinalIgnoreCase))

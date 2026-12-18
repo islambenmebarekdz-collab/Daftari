@@ -9,6 +9,128 @@ namespace Daftari.Tests;
 /// </summary>
 public class VaultWriteTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WriteNoteAtomically_فشل_منتصف_الكتابة_يحفظ_الأصل(bool encrypted)
+    {
+        using var t = new TempVault();
+        const string password = "كلمة-قوية-7";
+        var path = encrypted ? Locked(t, "سرية", "النص الأصلي", password) : t.Note("عادية", "النص الأصلي");
+        var original = File.ReadAllBytes(path);
+        var replacement = encrypted ? NoteCrypto.Encrypt("نص جديد", NoteCrypto.CreateKey(password)) : System.Text.Encoding.UTF8.GetBytes("نص جديد");
+
+        Assert.Throws<IOException>(() => Vault.WriteNoteAtomically(path, replacement, (stream, bytes) =>
+        {
+            stream.Write(bytes, 0, bytes.Length / 2);
+            throw new IOException("فشل تجريبي");
+        }));
+
+        Assert.Equal(original, File.ReadAllBytes(path));
+        if (encrypted)
+            Assert.Equal("النص الأصلي", NoteCrypto.Decrypt(original, NoteCrypto.DeriveKeyFor(original, password)));
+        Assert.Empty(Directory.GetFiles(t.Root, "*.daftari-tmp"));
+    }
+
+    [Fact]
+    public void WriteNoteAtomically_يستبدل_بلا_علامة_ترميز_أو_مؤقت()
+    {
+        using var t = new TempVault();
+        var path = t.Note("عادية", "قديم");
+        var bytes = new System.Text.UTF8Encoding(false).GetBytes("نص جديد");
+
+        Vault.WriteNoteAtomically(path, bytes);
+
+        Assert.Equal(bytes, File.ReadAllBytes(path));
+        Assert.Empty(Directory.GetFiles(t.Root, "*.daftari-tmp"));
+    }
+
+    [Fact]
+    public void WriteNoteAtomically_فشل_الاستبدال_ينظف_المؤقت()
+    {
+        using var t = new TempVault();
+        var path = t.Note("عادية", "الأصل");
+        var original = File.ReadAllBytes(path);
+        using var locked = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+
+        Assert.ThrowsAny<IOException>(() => Vault.WriteNoteAtomically(path, new byte[] { 1, 2 }));
+
+        locked.Dispose();
+        Assert.Equal(original, File.ReadAllBytes(path));
+        Assert.Empty(Directory.GetFiles(t.Root, "*.daftari-tmp"));
+    }
+
+    [Fact]
+    public void WriteNoteAtomically_يرفض_الوجهة_للقراءة_فقط()
+    {
+        using var t = new TempVault();
+        var path = t.Note("عادية", "الأصل");
+        var original = File.ReadAllBytes(path);
+        File.SetAttributes(path, File.GetAttributes(path) | FileAttributes.ReadOnly);
+        try
+        {
+            Assert.ThrowsAny<Exception>(() => Vault.WriteNoteAtomically(path, new byte[] { 1, 2 }));
+            Assert.Equal(original, File.ReadAllBytes(path));
+            Assert.Empty(Directory.GetFiles(t.Root, "*.daftari-tmp"));
+        }
+        finally { File.SetAttributes(path, File.GetAttributes(path) & ~FileAttributes.ReadOnly); }
+    }
+
+    [Fact]
+    public void WriteNoteAtomically_لا_يستبدل_وجهة_ظهرت_أثناء_الكتابة()
+    {
+        using var t = new TempVault();
+        var path = t.Path_("جديدة.md");
+        var appeared = System.Text.Encoding.UTF8.GetBytes("ظهر من الخارج");
+
+        Assert.Throws<IOException>(() => Vault.WriteNoteAtomically(path, new byte[] { 1, 2 },
+            (stream, bytes) => { stream.Write(bytes); File.WriteAllBytes(path, appeared); }, destinationWasPresent: false));
+
+        Assert.Equal(appeared, File.ReadAllBytes(path));
+        Assert.Empty(Directory.GetFiles(t.Root, "*.daftari-tmp"));
+    }
+
+    [Fact]
+    public void WriteNoteAtomically_ينشئ_الوجهة_المحذوفة()
+    {
+        using var t = new TempVault();
+        var path = t.Path_("محذوفة.md");
+        var bytes = System.Text.Encoding.UTF8.GetBytes("أعيد إنشاؤها");
+        Vault.WriteNoteAtomically(path, bytes);
+        Assert.Equal(bytes, File.ReadAllBytes(path));
+        Assert.Empty(Directory.GetFiles(t.Root, "*.daftari-tmp"));
+    }
+
+    [Fact]
+    public void SetTaskDone_يحفظ_الملاحظة_العادية_دون_ملف_مؤقت()
+    {
+        using var t = new TempVault();
+        var path = t.Note("عادية.md", "- [ ] مهمة\n");
+
+        Assert.True(t.Vault.SetTaskDone(path, 0, true));
+
+        Assert.Equal("- [x] مهمة\r\n", File.ReadAllText(path));
+        Assert.Empty(Directory.GetFiles(t.Root, "*.daftari-tmp", SearchOption.AllDirectories));
+    }
+
+    [Fact]
+    public void الملف_المؤقت_اليتيم_لا_يظهر_في_التعداد_أو_البحث()
+    {
+        using var t = new TempVault();
+        var ordinary = t.Note("عادية.md", "علامةفريدة");
+        var encrypted = Locked(t, "سرية", "نص مقفل");
+        var orphan = t.Path_("~1234abcd.daftari-tmp");
+        File.WriteAllText(orphan, "علامةفريدة");
+
+        Assert.Contains(ordinary, t.Vault.AllNotes());
+        Assert.Contains(encrypted, t.Vault.EncryptedNotes());
+        Assert.DoesNotContain(orphan, t.Vault.AllNotes());
+        Assert.DoesNotContain(orphan, t.Vault.EncryptedNotes());
+        var hits = t.Vault.Search("علامةفريدة").ToList();
+        Assert.Contains(hits, hit => hit.FilePath == ordinary);
+        Assert.DoesNotContain(hits, hit => hit.FilePath == orphan);
+    }
+
     static string Locked(TempVault t, string name, string content, string password = "كلمة-قوية-7")
     {
         var path = t.Path_(name + NoteCrypto.Extension);

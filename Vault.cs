@@ -1,6 +1,10 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+
+[assembly: InternalsVisibleTo("Daftari.Tests")]
 
 namespace Daftari;
 
@@ -23,6 +27,36 @@ public record VaultEvent(DateTime When, string Kind, string ItemType, string Fro
 /// </summary>
 public class Vault
 {
+    internal static void WriteNoteAtomically(string path, byte[] content) =>
+        WriteNoteAtomically(path, content, (stream, bytes) => stream.Write(bytes));
+
+    internal static void WriteNoteAtomically(string path, byte[] content,
+        Action<Stream, byte[]> write, bool? destinationWasPresent = null)
+    {
+        bool exists = destinationWasPresent ?? File.Exists(path);
+        string directory = Path.GetDirectoryName(Path.GetFullPath(path))!;
+        string temporary = Path.Combine(directory, $"~{Convert.ToHexString(RandomNumberGenerator.GetBytes(4)).ToLowerInvariant()}.daftari-tmp");
+        bool created = false;
+        try
+        {
+            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                created = true;
+                write(stream, content);
+                stream.Flush(true);
+            }
+            if (exists) File.Replace(temporary, path, null);
+            else File.Move(temporary, path);
+        }
+        finally
+        {
+            if (created)
+            {
+                try { File.Delete(temporary); } catch { }
+            }
+        }
+    }
+
     public string Root { get; }
     public const string TrashFolderName = "المحذوفات";
     public string TrashPath => Path.Combine(Root, TrashFolderName);
@@ -160,7 +194,7 @@ public class Vault
             if (ok) unlockedContents[path] = text;
             return ok;
         }
-        try { File.WriteAllText(path, text, new UTF8Encoding(false)); Forget(path); return true; }
+        try { WriteNoteAtomically(path, new UTF8Encoding(false).GetBytes(text)); Forget(path); return true; }
         catch { return false; }
     }
 
